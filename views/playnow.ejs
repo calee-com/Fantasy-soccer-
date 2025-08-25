@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>PlayNow - Old Trafford Stadium</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<script type="module">
+import * as THREE from "https://unpkg.com/three@0.126.1/build/three.module.js";
+import { OrbitControls } from "https://unpkg.com/three@0.126.1/examples/jsm/controls/OrbitControls.js";
+import { GLTFLoader } from "https://unpkg.com/three@0.126.1/examples/jsm/loaders/GLTFLoader.js";
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101820);
+
+// Camera
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 8000);
+camera.position.set(0, 2000, 0);
+
+// Renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// Controls
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.enablePan = false;
+
+// Lights
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+function flood(x, z) {
+  const l = new THREE.DirectionalLight(0xffffff, 1.6);
+  l.position.set(x, 900, z);
+  l.castShadow = true;
+  l.shadow.mapSize.set(2048, 2048);
+  l.shadow.camera.near = 1;
+  l.shadow.camera.far = 4000;
+  l.shadow.camera.left = -2000;
+  l.shadow.camera.right = 2000;
+  l.shadow.camera.top = 2000;
+  l.shadow.camera.bottom = -2000;
+  l.target.position.set(0, 0, 0);
+  scene.add(l, l.target);
+}
+flood(-1200, -1200);
+flood(1200, -1200);
+flood(-1200, 1200);
+flood(1200, 1200);
+
+const pitchLight = new THREE.DirectionalLight(0xffffff, 2.0);
+pitchLight.position.set(0, 1500, 0);
+pitchLight.target.position.set(0, 0, 0);
+scene.add(pitchLight, pitchLight.target);
+
+// Globals
+let stadium;
+let pitchGroup;
+let pitchY = 0;
+
+// Load stadium
+const loader = new GLTFLoader();
+loader.load(
+  "./assets/MANU.glb",
+  (glb) => {
+    stadium = glb.scene;
+
+    // Scale + center
+    const box0 = new THREE.Box3().setFromObject(stadium);
+    const size0 = new THREE.Vector3();
+    box0.getSize(size0);
+    const maxDim = Math.max(size0.x, size0.y, size0.z);
+    const scale = 1000 / maxDim;
+    stadium.scale.set(scale, scale, scale);
+
+    // Center it
+    const box1 = new THREE.Box3().setFromObject(stadium);
+    const center1 = new THREE.Vector3();
+    box1.getCenter(center1);
+    stadium.position.sub(center1);
+    scene.add(stadium);
+
+    // Pitch floor height
+    const box = new THREE.Box3().setFromObject(stadium);
+    pitchY = box.min.y + 2;
+
+    // Hide top roof/cover if found
+    stadium.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        const name = (o.name || "").toLowerCase();
+        if (name.includes("roof") || name.includes("cover") || name.includes("top")) {
+          o.visible = false;
+        }
+      }
+    });
+
+    // Start fly-in → then add pitch + players
+    startFlyIn().then(() => {
+      pitchGroup = createPitch(pitchY);
+      scene.add(pitchGroup);
+      addPlayers(pitchGroup, pitchY);
+      controls.target.set(0, pitchY, 0);
+    });
+  },
+  undefined,
+  (err) => console.error("Error loading stadium:", err)
+);
+
+// Camera fly-in
+function startFlyIn() {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      const path = [
+        new THREE.Vector3(0, 2000, 0),
+        new THREE.Vector3(0, 800, 0),
+        new THREE.Vector3(0, 180, 850),
+        new THREE.Vector3(0, 140, 0)
+      ];
+      let frame = 0;
+      const duration = 280;
+      function flyIn() {
+        if (frame <= duration) {
+          const t = frame / duration;
+          const idx = Math.floor(t * (path.length - 1));
+          const alpha = (t * (path.length - 1)) % 1;
+          if (path[idx] && path[idx + 1]) {
+            camera.position.lerpVectors(path[idx], path[idx + 1], alpha);
+            camera.lookAt(0, pitchY, 0);
+          }
+          frame++;
+          requestAnimationFrame(flyIn);
+        } else {
+          camera.lookAt(0, pitchY, 0);
+          resolve();
+        }
+      }
+      flyIn();
+    }, 2000);
+  });
+}
+
+// Create pitch
+function createPitch(y) {
+  const g = new THREE.Group();
+
+  const grass = new THREE.Mesh(
+    new THREE.PlaneGeometry(1050, 680),
+    new THREE.MeshStandardMaterial({ color: 0x2a9d3f, roughness: 0.9, metalness: 0 })
+  );
+  grass.rotation.x = -Math.PI / 2;
+  grass.position.y = y + 0.1;
+  grass.receiveShadow = true;
+  g.add(grass);
+
+  // Lines
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff });
+  const hw = 525, hh = 340;
+  function addLine(points) {
+    const geo = new THREE.BufferGeometry().setFromPoints(points);
+    g.add(new THREE.Line(geo, lineMat));
+  }
+  addLine([new THREE.Vector3(-hw, y + 0.2, -hh), new THREE.Vector3(hw, y + 0.2, -hh)]);
+  addLine([new THREE.Vector3(hw, y + 0.2, -hh), new THREE.Vector3(hw, y + 0.2, hh)]);
+  addLine([new THREE.Vector3(hw, y + 0.2, hh), new THREE.Vector3(-hw, y + 0.2, hh)]);
+  addLine([new THREE.Vector3(-hw, y + 0.2, hh), new THREE.Vector3(-hw, y + 0.2, -hh)]);
+  addLine([new THREE.Vector3(0, y + 0.2, -hh), new THREE.Vector3(0, y + 0.2, hh)]);
+
+  // Center circle
+  const pts = [];
+  const R = 91.5;
+  for (let i = 0; i <= 128; i++) {
+    const a = (i / 128) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a) * R, y + 0.2, Math.sin(a) * R));
+  }
+  g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+
+  return g;
+}
+
+// Add 22 players as billboards
+function addPlayers(parent, y) {
+  const loader = new THREE.TextureLoader();
+  const redTex = loader.load("./assets/player1.png.glb"); // Transparent PNG
+  const blueTex = loader.load("./assets/player2.png.glb"); // Transparent PNG
+
+  const geom = new THREE.PlaneGeometry(28, 56);
+  const redMat = new THREE.MeshBasicMaterial({ map: redTex, transparent: true, side: THREE.DoubleSide });
+  const blueMat = new THREE.MeshBasicMaterial({ map: blueTex, transparent: true, side: THREE.DoubleSide });
+
+  const halfL = 525;
+  const redTeam = [
+    [0, -halfL + 60],
+    [-200, -halfL + 200], [200, -halfL + 200],
+    [-300, -halfL + 320], [0, -halfL + 320], [300, -halfL + 320],
+    [-250, -halfL + 460], [250, -halfL + 460],
+    [-100, -halfL + 520], [100, -halfL + 520],
+    [0, -halfL + 600],
+  ];
+  const blueTeam = redTeam.map(([x, z]) => [x, -z]);
+
+  function place(team, mat) {
+    team.forEach(([x, z]) => {
+      const p = new THREE.Mesh(geom, mat);
+      p.position.set(x, y + 30, z);
+      p.castShadow = true;
+      parent.add(p);
+    });
+  }
+
+  place(redTeam, redMat);
+  place(blueTeam, blueMat);
+
+  scene.onBeforeRender = () => {
+    parent.children.forEach((o) => { if (o.isMesh) o.lookAt(camera.position); });
+  };
+}
+
+// Animate
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+// Resize
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
